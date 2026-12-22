@@ -11,6 +11,12 @@ BIN=/Library/PrivilegedHelperTools/unplugd; PLIST=/Library/LaunchDaemons/$ID.pli
 
 launchctl bootout system/$ID 2>/dev/null || true
 for _ in {1..50}; do launchctl print system/$ID >/dev/null 2>&1 || break; sleep 0.2; done
+# Any other service would keep the new one from starting, and answer in its place.
+for _ in {1..50}; do # exit code 3: not running
+  rc=0; build/unplugd status >/dev/null 2>&1 || rc=$?
+  [ $rc != 3 ] || break; sleep 0.2
+done
+[ $rc = 3 ] || { echo "another unplugd service is still running, stop it first"; exit 1; }
 # The service runs as root, so its program must not be writable by the user.
 DIR=$(dirname "$BIN")
 [ -d "$DIR" ] || install -d -o root -g wheel -m 1755 "$DIR"
