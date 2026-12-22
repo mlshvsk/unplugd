@@ -27,6 +27,7 @@
 enum { CUT_SECONDS = 255 /* longest DISC timer */, MAX_OFF_SECONDS = 86400, MAX_PORTS = 9 };
 enum { REG_MODE = 0x03, REG_CMD1 = 0x08, REG_DATA1 = 0x09, REG_STATUS = 0x1a, REG_POWER = 0x3f };
 
+#define VERSION "0.1.0" // also in CHANGELOG.md
 #define SOCKET_REAL "/var/run/unplugd.sock"
 
 // ---- Apple's AppleHPMLib plug-in (layout checked against its exported symbols)
@@ -695,7 +696,7 @@ static const char usage[] =
     "       unplugd toggle            switch to the other state\n"
     "       unplugd status            print on or off\n"
     "       unplugd ports             list the ports\n"
-    "options: --port N (1 to 9), --json\n"
+    "options: --port N (1 to 9), --json, --version, --help\n"
     "service: sudo unplugd serve [--port N]     N is the default port\n";
 
 static int misuse(void)
@@ -715,6 +716,7 @@ int main(int argc, char **argv)
         const char *w = argv[i];
         if (!strcmp(w, "--help") || !strcmp(w, "-h") || !strcmp(w, "help"))
             return fputs(usage, stdout), 0;
+        if (!strcmp(w, "--version")) return puts("unplugd " VERSION), 0;
         if (!strcmp(w, "--fake")) {
             fake = true;
             fakeSocket = getenv("UNPLUGD_FAKE_SOCKET");

@@ -60,7 +60,8 @@ port number if it is not on port 3:
 ./test/live.sh
 ```
 
-To upgrade, update your clone and repeat the build and install steps. To uninstall:
+To upgrade, update your clone and repeat the build and install steps. Changes are
+listed in [CHANGELOG.md](CHANGELOG.md). To uninstall:
 
 ```bash
 sudo ./uninstall.sh
@@ -85,6 +86,8 @@ unplugd <command> [--port N] [--json]
 | --- | --- |
 | `--port N` | Use port N (1 to 9) instead of the default; not for `ports` |
 | `--json` | Print JSON, including errors |
+| `--version` | Print the version |
+| `--help` | Print a short summary |
 
 Client commands need no `sudo`. `on`, `off` and `toggle` block until the controller
 reports the new state, and fail after about 5 seconds. Ports are independent. If
@@ -190,7 +193,7 @@ The installed binary is owned by root, so that user cannot replace it.
 ## Limitations
 
 - **Everything on the port loses power**, including whatever is behind a hub.
-- **Renewal is lightly tested.** One renewal was measured and no power was seen in
+- **Renewal is lightly tested.** Three renewals were measured and no power was seen in
   between, going by the controller's own reading. The log records the result of each.
 - **Sleep probably turns the port on.** A sleeping Mac cannot renew a cut, so expect
   power to return within 255 seconds. This is not tested.
@@ -204,23 +207,23 @@ leaves the ports alone until it receives a command.
 
 | Item | Location |
 | --- | --- |
-| Service label | `local.unplugd` |
+| Service label | `io.github.mlshvsk.unplugd` |
 | Binary | `/Library/PrivilegedHelperTools/unplugd` |
 | Command | `/usr/local/bin/unplugd` (symlink to the binary) |
-| launchd configuration | `/Library/LaunchDaemons/local.unplugd.plist` |
+| launchd configuration | `/Library/LaunchDaemons/io.github.mlshvsk.unplugd.plist` |
 | Socket | `/var/run/unplugd.sock` |
 | Log | `/var/log/unplugd.log` |
 
 Stop it until the next boot (ports that are off come back on):
 
 ```bash
-sudo launchctl bootout system/local.unplugd
+sudo launchctl bootout system/io.github.mlshvsk.unplugd
 ```
 
 Start it again:
 
 ```bash
-sudo launchctl bootstrap system /Library/LaunchDaemons/local.unplugd.plist
+sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.mlshvsk.unplugd.plist
 ```
 
 ## Development

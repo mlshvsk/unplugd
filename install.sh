@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 [ "$(id -u)" = 0 ] && [ -n "${SUDO_UID:-}" ] || { echo "run with sudo"; exit 1; }
-PORT=${1:-3}; ID=local.unplugd; LINK=/usr/local/bin/unplugd
+PORT=${1:-3}; ID=io.github.mlshvsk.unplugd; LINK=/usr/local/bin/unplugd
 BIN=/Library/PrivilegedHelperTools/unplugd; PLIST=/Library/LaunchDaemons/$ID.plist
 [[ $PORT =~ ^[1-9]$ ]] || { echo "the port must be a number, like 3"; exit 1; }
 [ -x build/unplugd ] || { echo "run make first"; exit 1; }

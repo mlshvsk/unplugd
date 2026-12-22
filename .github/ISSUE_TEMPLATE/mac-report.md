@@ -6,7 +6,7 @@ title: "Mac report: "
 
 - Model (`sysctl -n hw.model`):
 - macOS version (`sw_vers -productVersion`):
-- unplugd commit (`git rev-parse --short HEAD`):
+- unplugd version (`unplugd --version`):
 - What was plugged in, and which side and position the port is on:
 
 Output of `unplugd ports`:

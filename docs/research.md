@@ -33,5 +33,7 @@ attempt to extend a running cut, which failed; `hold` shows the method now used.
 - STATUS bits 21:20 (VBUS level in TI's manual) read 0 with the lamp lit, so they
   are not used. Bits 9:8 (5 V switch) read "on" when powered and "off" when cut.
 - Held off 270 s across one renewal: no power was seen on the 5 V switch, checked
-  about every 10 ms by the service around the renewal. One renewal measured, by the
+  about every 10 ms by the service around the renewal. Measured by the
   controller's own reading, not with a meter.
+- Two later holds of 300 s, with one renewal each, gave the same result. The port
+  read "off" in every sample, taken about twice a second (556 and 531 samples).

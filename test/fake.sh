@@ -32,6 +32,7 @@ part_commands() {
   expect 2 '{"ok":false' off "" --json
   expect 0 on status
   expect 0 usage --help
+  expect 0 "unplugd $(sed -n 's/^## \[\(.*\)\].*/\1/p' CHANGELOG.md | head -1)" --version
   expect 0 '"port":1,' status --port=1 --json
   $P off >/dev/null; kill $pid; wait $pid 2>/dev/null
   expect 3 "not running" status
