@@ -1,6 +1,22 @@
 #!/bin/bash
 # Checks the commands and the service on a simulated port. Touches no hardware.
 # The parts are independent and run side by side, each with its own service.
+#
+# The simulated Mac has ports 1 to 3 and is charging from port 2. To change it, set:
+#   UNPLUGD_FAKE_SOCKET=PATH     where the service listens
+#   UNPLUGD_FAKE_CUT=SECONDS     a cut is already running when a port is first used
+#   UNPLUGD_FAKE_LOCKED=1        DISC is refused until LOCK is sent with the right key
+#   UNPLUGD_FAKE_SINK=1          the controller says that the port is receiving power
+#   UNPLUGD_FAKE_TRANSPORT=NAME  the ports are in use for this, such as DisplayPort
+#   UNPLUGD_FAKE_NO_OPEN=1       the controller cannot be opened
+#   UNPLUGD_FAKE_NO_READ=1       its mode cannot be read
+#   UNPLUGD_FAKE_LENGTH=SECONDS  length of a cut, instead of 2
+#   UNPLUGD_FAKE_FAIL=PLAN       one letter for each command, DISC or LOCK, sent to a port:
+#                                x = the call fails, ! = the chip does not know the command,
+#                                c or d = it works, but reading CMD1 or DATA1 fails,
+#                                l = it is lost, and reading CMD1 fails,
+#                                anything else = it works, as do all commands after the last
+#   UNPLUGD_FAKE_POWER_FAIL=PLAN the same for each reading of the power state, x = it fails
 cd "$(dirname "$0")/.." || exit 1
 P="build/unplugd --fake"
 
@@ -14,6 +30,8 @@ start() { # start NAME: returns once the service answers, after 10 s at most
 
 part_commands() {
   expect 3 "not running" status
+  expect 2 usage off 0               # wrong usage is noticed without the service too
+  expect 2 usage --port 1 ports
   start commands
   expect 1 "already running" serve
   expect 0 on on                     # already on: must not blink
@@ -23,7 +41,7 @@ part_commands() {
   for i in 1 2 3; do expect 0 off off; expect 0 on on; done   # "on" must not answer too early
   expect 0 off toggle
   expect 0 on toggle
-  for bad in 0 -1 86401 5x; do expect 2 "use:" off "$bad"; done
+  for bad in 0 -1 86401 5x; do expect 2 usage off "$bad"; done
   expect 2 usage nonsense
   expect 2 usage off ""              # an unset variable must not mean "for good"
   expect 2 usage off --port ""
@@ -49,9 +67,11 @@ part_ports() { # simulated Mac: ports 1-3, port 2 is charging it
   expect 1 "refused: the Mac is charging" off --port 2
   expect 0 on status --port 2
   expect 1 "no USB-C port 4" off --port 4
-  for bad in 0 x 10; do expect 2 "use:" off --port "$bad"; done
-  expect 2 "use:" off 5 6
-  expect 2 "use:" on 5
+  for bad in 0 x 10; do expect 2 usage off --port "$bad"; done
+  expect 2 usage off 5 6
+  expect 2 usage on 5
+  expect 2 usage status --port
+  expect 2 usage ports --port 1
   expect 0 "2  on   in use, cannot be switched: the Mac is charging" ports
   # turning port 3 off and on must not disturb a held port 1
   $P off --port 1 >/dev/null; local seen=0
@@ -100,6 +120,9 @@ part_socket() { # talking to the socket directly
   check() { [[ $got == *"$1"* ]] && echo "pass: $2 -> $got" || { echo "FAIL: $2 -> $got (wanted $1)"; fails=1; }; }
   got=$(echo "status --port 1" | say); check '"port":1,"state":"on"' "one line"
   got=$({ printf "off 6"; sleep 0.3; echo "00"; } | say); check '"seconds_left":600' "a line in two pieces"
+  for bad in "off 0" "on 5" "off 5 6" "off --port" "--port 1" ports serve "" \
+             "1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2"; do
+    got=$(echo "$bad" | say); check '"error":"use: status' "a wrong line, '$bad'"; done
   $P on >/dev/null
   got=$({ printf "off 6"; sleep 2; } | say); check "no complete line" "an unfinished line"
   got=$(printf 'off%80s5\n' "" | say); check "too long" "a long line"
@@ -116,16 +139,90 @@ part_one_second() { # must last a whole second, whenever it starts
     $P on >/dev/null; sleep 0.3
   done; }
 
-part_retry() { # one failed command each way is tried again
-  export UNPLUGD_FAKE_FAIL=x.x; start retry
+part_retry() { # one failed attempt each way (DISC, LOCK, DISC again) is tried again
+  export UNPLUGD_FAKE_FAIL=x.!.x.!; start retry
+  expect 0 off off
+  expect 0 on on
+  [ "$(grep -c "command failed" "$DIR/retry.log")" = 2 ] || { echo "FAIL: log"; fails=1; }; }
+
+part_failure() { # commands keep failing: report it, do not flood, do not cut later
+  export UNPLUGD_FAKE_FAIL; UNPLUGD_FAKE_FAIL=$(printf 'x%.0s' {1..60}); start failure
+  expect 1 "IOReturn 0xe00002bc" off
+  sleep 2; expect 0 '"state":"on","wanted":"on"' status --json
+  [ "$(grep -c "command failed" "$DIR/failure.log")" = 1 ] || { echo "FAIL: log"; fails=1; }; }
+
+part_both_errors() { # the first error must not be lost
+  export UNPLUGD_FAKE_FAIL; UNPLUGD_FAKE_FAIL=$(printf 'x!%.0s' {1..30}); start both_errors
+  expect 1 "DISC: IOReturn 0xe00002bc; LOCK: controller rejected it (CMD1 0x444d4321)" off; }
+
+unconfirmed() { # unconfirmed NAME LETTER: DISC works, but its result cannot be read
+  export UNPLUGD_FAKE_FAIL=$2$2 UNPLUGD_FAKE_LENGTH=20; start "$1"; local n
+  expect 0 off off
+  sleep 1; expect 0 off status
+  expect 0 on on                     # must end the cut early all the same
+  n=$(grep -c "chip received" "$DIR/$1.log") # twice in a row would turn the port on
+  [ "$n" = 2 ] || { echo "FAIL: $n commands, wanted 2"; fails=1; }; }
+part_unconfirmed_cmd1() { unconfirmed unconfirmed_cmd1 c; }
+part_unconfirmed_data1() { unconfirmed unconfirmed_data1 d; }
+
+part_lost() { # not confirmed, and it did not work either: send it again
+  export UNPLUGD_FAKE_FAIL=l.l UNPLUGD_FAKE_LENGTH=20; start lost
   expect 0 off off
   expect 0 on on; }
 
-part_failure() { # commands keep failing: report it, do not flood, do not cut later
-  export UNPLUGD_FAKE_FAIL=xxxxxxxxxxxxxxxxxxxx; start failure
-  expect 1 "simulated failure" off
-  sleep 2; expect 0 '"state":"on","wanted":"on"' status --json
-  [ "$(grep -c "command failed" "$DIR/failure.log")" = 1 ] || { echo "FAIL: log"; fails=1; }; }
+part_power_unreadable() { # never cut without knowing, but do not give up on a held port
+  export UNPLUGD_FAKE_POWER_FAIL=.x; start power_unreadable
+  expect 0 off off
+  sleep 3; expect 0 '"state":"off","wanted":"off"' status --json
+  grep -q "cannot read whether" "$DIR/power_unreadable.log" || { echo "FAIL: log"; fails=1; }; }
+
+part_power_never() {
+  export UNPLUGD_FAKE_POWER_FAIL; UNPLUGD_FAKE_POWER_FAIL=$(printf 'x%.0s' {1..60}); start power_never
+  expect 1 "cannot read whether the port is receiving power" off
+  expect 0 '"state":"on","wanted":"on"' status --json
+  ! grep "chip received" "$DIR/power_never.log" || { echo "FAIL: a command was sent"; fails=1; }; }
+
+part_locked() { # DISC is locked: unlock it without reporting a failure
+  export UNPLUGD_FAKE_LOCKED=1; start locked
+  expect 0 off off
+  expect 0 on on
+  ! grep "command failed" "$DIR/locked.log" || { echo "FAIL: log"; fails=1; }; }
+
+part_sink() { # the controller's own reading protects a port that macOS says is free
+  export UNPLUGD_FAKE_SINK=1; start sink
+  expect 1 "refused: port is receiving power" off
+  expect 0 '"state":"on","wanted":"on"' status --json; }
+
+part_transport() { # a port that carries data or video
+  export UNPLUGD_FAKE_TRANSPORT=DisplayPort; start transport
+  expect 1 "refused: port is in use for DisplayPort" off
+  expect 0 '"state":"on","wanted":"on"' status --json
+  expect 0 "3  on   in use, cannot be switched: port is in use for DisplayPort" ports; }
+
+part_quotes() { # odd names must not break the JSON
+  export UNPLUGD_FAKE_TRANSPORT='a"b\c'; start quotes
+  expect 1 'port is in use for a"b\c' off
+  expect 0 '"blocked":"port is in use for a\"b\\c","error":null}' status --json; }
+
+part_deadline() { # a timed off ends on time, also when something else woke the service
+  export UNPLUGD_FAKE_LENGTH=20; start deadline; local a ms
+  now() { perl -MTime::HiRes=time -e 'printf "%d", time * 1000'; }
+  a=$(now); expect 0 off off 3; sleep 0.8; expect 0 off status
+  for ((t = 0; t < 300; t++)); do grep -q "time is up" "$DIR/deadline.log" && break; sleep 0.02; done
+  ms=$(($(now) - a)); echo "off 3 ended after $ms ms"
+  [ $ms -ge 2950 ] && [ $ms -le 3500 ] || { echo "FAIL: not on time"; fails=1; }; }
+
+part_stop() { # must end at once, also while it has nothing to do
+  start stop; expect 0 on status; sleep 0.5; kill $pid
+  for ((t = 0; t < 20; t++)); do kill -0 $pid 2>/dev/null || break; sleep 0.1; done
+  [ $t -lt 20 ] && grep -q "stopped" "$DIR/stop.log" || { echo "FAIL: still running"; fails=1; }; }
+
+part_no_read() {
+  export UNPLUGD_FAKE_NO_READ=1; start no_read
+  expect 1 "cannot read the port controller" off
+  expect 0 '"state":"unknown","wanted":"on","plugged":null' status --json
+  [ "$(grep -c "port 3: cannot read" "$DIR/no_read.log")" = 1 ] || { echo "FAIL: log"; fails=1; }
+  ! grep "chip received" "$DIR/no_read.log" || { echo "FAIL: a command was sent"; fails=1; }; }
 
 part_no_open() { # Apple's interface is gone, for example after an update
   export UNPLUGD_FAKE_NO_OPEN=1; start no_open
@@ -133,7 +230,9 @@ part_no_open() { # Apple's interface is gone, for example after an update
   expect 1 "cannot open the port controller" ports; }
 
 DIR=$(mktemp -d); trap 'rm -rf "$DIR"' EXIT; pids=()
-for part in commands ports timer hold busy crash crash_toggle socket one_second retry failure no_open; do
+for part in commands ports timer hold busy crash crash_toggle socket one_second retry failure both_errors \
+  unconfirmed_cmd1 unconfirmed_data1 lost power_unreadable power_never locked sink transport \
+  quotes deadline stop no_read no_open; do
   (fails=0; export UNPLUGD_FAKE_SOCKET="$DIR/$part.sock"; part_$part; exit $fails) >"$DIR/$part.out" 2>&1 & pids+=($!)
 done
 bad=0; for p in "${pids[@]}"; do wait "$p" || bad=1; done

@@ -10,6 +10,7 @@
 #include <IOKit/IOCFPlugIn.h>
 #include <IOKit/IOKitLib.h>
 #include <errno.h>
+#include <math.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -68,12 +69,116 @@ typedef struct {
     bool sawPower;              // power seen since the last cut ended
     double retryAt, retryDelay; // after a failed command, wait longer each time
     char problem[200];          // why the wanted state could not be reached
-    double fakeEnd;             // simulated chip
-    bool fakeBroken;
-    size_t fakeCuts;            // commands received
 } Port;
 
-static Port *p; // the port being worked on
+static double now(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1e9; }
+
+static uint32_t le32(const uint8_t *b)
+{
+    return b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24;
+}
+
+// ---- Simulated Mac for the tests: ports 1 to 3, port 2 is charging it
+// Stands in for Apple's plug-in, so that everything above the registers is the real code.
+// The UNPLUGD_FAKE_* variables that change its behavior are described in test/fake.sh.
+
+#define FAKE_BOARD "J314sAP"
+
+typedef struct {
+    HPMInterface *functions; // must be first: this is what the plug-in's callers see
+    double end;              // when the running cut expires
+    double onAt;             // when the port comes on during the cut, if ever
+    bool locked;
+    size_t commands, powerReads; // so far
+    char fate;               // of the last command, see UNPLUGD_FAKE_FAIL
+    uint32_t cmd1;
+    uint8_t data1[64];
+} FakeChip;
+
+// The letter for the i-th event in a plan from the environment.
+static char planned(const char *variable, size_t i)
+{
+    const char *plan = getenv(variable);
+    return plan && i < strlen(plan) ? plan[i] : '.';
+}
+
+static IOReturn fakeRead(void *self, uint64_t chip, uint8_t reg, void *buf, uint64_t max,
+                         uint32_t flags, uint64_t *got)
+{
+    (void)chip, (void)flags;
+    FakeChip *f = self;
+    uint8_t r[64] = {0};
+    if (reg == REG_CMD1 && (f->fate == 'c' || f->fate == 'l')) return kIOReturnError;
+    if (reg == REG_DATA1 && f->fate == 'd') return kIOReturnError;
+    if (reg == REG_MODE && getenv("UNPLUGD_FAKE_NO_READ")) return kIOReturnError;
+    if (reg == REG_POWER && planned("UNPLUGD_FAKE_POWER_FAIL", f->powerReads++) == 'x')
+        return kIOReturnError;
+    bool cutting = now() < f->end;
+    // After a cut the port shows nothing attached for about half a second.
+    bool on = now() >= (cutting ? f->onAt : f->end + 0.5);
+    if (reg == REG_MODE) memcpy(r, cutting ? "DISC" : "APP ", 4);
+    else if (reg == REG_CMD1) memcpy(r, &f->cmd1, 4);
+    else if (reg == REG_DATA1) memcpy(r, f->data1, sizeof r);
+    else if (reg == REG_STATUS) r[0] = on ? 1 : 0, r[1] = on ? 2 : 0;
+    else if (reg == REG_POWER) r[0] = getenv("UNPLUGD_FAKE_SINK") ? 3 : 0;
+    else return kIOReturnBadArgument;
+    *got = max < sizeof r ? max : sizeof r;
+    memcpy(buf, r, *got);
+    return 0;
+}
+
+static IOReturn fakeWrite(void *self, uint64_t chip, uint8_t reg, const void *buf, uint64_t len,
+                          uint32_t flags)
+{
+    (void)chip, (void)flags;
+    FakeChip *f = self;
+    if (reg != REG_DATA1 || len > sizeof f->data1) return kIOReturnBadArgument;
+    memcpy(f->data1, buf, len);
+    return 0;
+}
+
+static IOReturn fakeCommand(void *self, uint64_t chip, uint32_t fourcc, uint32_t flags)
+{
+    (void)chip, (void)flags;
+    FakeChip *f = self;
+    printf("chip received %s\n", fourcc == 'DISC' ? "DISC" : fourcc == 'LOCK' ? "LOCK" : "?");
+    fflush(stdout);
+    f->fate = planned("UNPLUGD_FAKE_FAIL", f->commands++);
+    if (f->fate == 'x') return kIOReturnError;
+    if (f->fate == 'l') return 0;
+    f->cmd1 = 0;
+    uint8_t result = 0;
+    if (f->fate == '!' || (fourcc != 'DISC' && fourcc != 'LOCK')) {
+        f->cmd1 = le32((const uint8_t *)"!CMD");
+    } else if (fourcc == 'LOCK') {
+        // The key goes in backwards.
+        for (int k = 0; k < 4; k++)
+            if (f->data1[k] != FAKE_BOARD[3 - k]) result = 3;
+        if (!result) f->locked = false;
+    } else if (f->locked) {
+        result = 3;
+    } else {
+        // A cut sent during a cut turns the port on, within about 0.6 s.
+        f->onAt = now() < f->end ? now() + 0.6 : INFINITY;
+        f->end = f->data1[0] ? now() + f->data1[0] : INFINITY; // 0: never reconnects
+    }
+    f->data1[0] = result;
+    return 0;
+}
+
+static HPMInterface **openFake(int number)
+{
+    static HPMInterface functions = {.Read = fakeRead, .Write = fakeWrite, .Command = fakeCommand};
+    static FakeChip chips[MAX_PORTS + 1];
+    if (getenv("UNPLUGD_FAKE_NO_OPEN")) return NULL;
+    FakeChip *f = &chips[number];
+    f->functions = &functions;
+    f->locked = getenv("UNPLUGD_FAKE_LOCKED");
+    const char *crash = getenv("UNPLUGD_FAKE_CUT");
+    if (crash) f->end = now() + atoi(crash);
+    f->onAt = INFINITY;
+    return &f->functions;
+}
 
 // ---- Registry lookups (no admin rights needed)
 
@@ -104,8 +209,9 @@ static io_registry_entry_t findPortBelow(io_registry_entry_t e, const char *name
     return found;
 }
 
-static bool findPort(int number)
+static bool findPort(Port *p, int number)
 {
+    if (fake) return number <= 3;
     char name[32];
     snprintf(name, sizeof name, "Port-USB-C@%d", number);
     io_iterator_t it;
@@ -120,46 +226,65 @@ static bool findPort(int number)
     return p->entry != 0;
 }
 
-// Why this port must not be switched, or NULL if it is fine.
-static const char *refusal(void)
+// What macOS says about the use of a port.
+typedef struct {
+    char type[64];        // "USB-C"
+    bool charging;        // the Mac takes its power from this port
+    bool transportsKnown;
+    char transport[64];   // in use for this, "" if nothing but power
+} PortUse;
+
+static void readUse(Port *p, PortUse *u)
 {
-    static char why[160];
-    if (fake) return p->number == 2 ? "the Mac is charging from this port" : NULL;
-    char type[64] = "";
-    stringProp(p->entry, CFSTR("PortTypeDescription"), type, sizeof type);
-    if (strcmp(type, "USB-C")) return "not a USB-C port";
+    memset(u, 0, sizeof *u);
+    if (fake) {
+        const char *transport = getenv("UNPLUGD_FAKE_TRANSPORT");
+        strlcpy(u->type, "USB-C", sizeof u->type);
+        u->charging = p->number == 2;
+        u->transportsKnown = true;
+        if (transport) strlcpy(u->transport, transport, sizeof u->transport);
+        return;
+    }
+    stringProp(p->entry, CFSTR("PortTypeDescription"), u->type, sizeof u->type);
 
     CFTypeRef src = IORegistryEntrySearchCFProperty(p->entry, kIOServicePlane,
                                                     CFSTR("WinningPowerSourceOption"), NULL,
                                                     kIORegistryIterateRecursively);
-    if (src) {
-        CFRelease(src);
-        return "the Mac is charging from this port";
-    }
+    u->charging = src != NULL;
+    if (src) CFRelease(src);
+
     CFTypeRef t = IORegistryEntryCreateCFProperty(p->entry, CFSTR("TransportsActive"), NULL, 0);
-    if (!t || CFGetTypeID(t) != CFArrayGetTypeID()) {
-        if (t) CFRelease(t);
-        return "cannot tell what is using this port";
-    }
-    const char *result = NULL;
-    for (CFIndex i = 0; i < CFArrayGetCount(t); i++) {
+    u->transportsKnown = t && CFGetTypeID(t) == CFArrayGetTypeID();
+    for (CFIndex i = 0; u->transportsKnown && i < CFArrayGetCount(t); i++) {
         CFTypeRef v = CFArrayGetValueAtIndex(t, i);
         char name[64] = "?";
         if (CFGetTypeID(v) == CFStringGetTypeID())
             CFStringGetCString(v, name, sizeof name, kCFStringEncodingUTF8);
-        if (strcmp(name, "CC")) {
-            snprintf(why, sizeof why, "port is in use for %s", name);
-            result = why;
-        }
+        // A name that is empty or unreadable still means that the port is in use.
+        if (strcmp(name, "CC")) strlcpy(u->transport, *name ? name : "?", sizeof u->transport);
     }
-    CFRelease(t);
-    return result;
+    if (t) CFRelease(t);
+}
+
+// Why this port must not be switched, or NULL if it is fine.
+static const char *refusal(Port *p)
+{
+    static char why[160];
+    PortUse u;
+    readUse(p, &u);
+    if (strcmp(u.type, "USB-C")) return "not a USB-C port";
+    if (u.charging) return "the Mac is charging from this port";
+    if (!u.transportsKnown) return "cannot tell what is using this port";
+    if (!*u.transport) return NULL;
+    snprintf(why, sizeof why, "port is in use for %s", u.transport);
+    return why;
 }
 
 // ---- Controller access (admin rights needed)
 
-static bool openController(void)
+static bool openController(Port *p, int number)
 {
+    if (fake) return (p->hpm = openFake(number)) != NULL;
     IOCFPlugInInterface **plugin = NULL;
     SInt32 score;
     CFUUIDRef type = uuid("12A1DCCF-CF7A-4775-BEE5-9C4319F4CD2B");
@@ -179,37 +304,49 @@ static bool openController(void)
     return false;
 }
 
-static bool readReg(uint8_t reg, uint8_t out[64])
+static bool readReg(Port *p, uint8_t reg, uint8_t out[64])
 {
     uint64_t got = 0;
     memset(out, 0, 64);
     return (*p->hpm)->Read(p->hpm, 0, reg, out, 64, 0, &got) == 0;
 }
 
-static uint32_t le32(const uint8_t *b)
-{
-    return b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24;
-}
+typedef enum {
+    DONE,
+    REFUSED,     // the port must not be switched: give up
+    NOT_SENT,    // no command was sent: try again
+    REJECTED,    // the command was turned down, perhaps because it is locked
+    UNCONFIRMED, // sent, but the result cannot be read: it may have worked
+} Result;
 
-// Sends one command. On failure fills err.
-static bool command(uint32_t fourcc, const void *data, size_t len, char *err, size_t size)
+// Sends one command. Unless DONE, fills err.
+static Result command(Port *p, uint32_t fourcc, const void *data, size_t len, char *err,
+                      size_t size)
 {
-    uint8_t b[64];
+    uint8_t cmd[64], result[64];
     IOReturn r = (*p->hpm)->Write(p->hpm, 0, REG_DATA1, data, len, 0);
-    if (!r) r = (*p->hpm)->Command(p->hpm, 0, fourcc, 0);
+    if (r) {
+        snprintf(err, size, "cannot write its data (IOReturn 0x%x)", r);
+        return NOT_SENT;
+    }
+    r = (*p->hpm)->Command(p->hpm, 0, fourcc, 0);
     if (r) {
         snprintf(err, size, "IOReturn 0x%x", r);
-        return false;
+        return REJECTED;
     }
-    if (!readReg(REG_CMD1, b) || le32(b) != 0) {
-        snprintf(err, size, "controller rejected it (CMD1 0x%08x)", le32(b));
-        return false;
+    if (!readReg(p, REG_CMD1, cmd) || (!le32(cmd) && !readReg(p, REG_DATA1, result))) {
+        snprintf(err, size, "sent, but cannot read the result");
+        return UNCONFIRMED;
     }
-    if (!readReg(REG_DATA1, b) || (b[0] & 0xf)) {
-        snprintf(err, size, "task result %u", b[0] & 0xf);
-        return false;
+    if (le32(cmd)) {
+        snprintf(err, size, "controller rejected it (CMD1 0x%08x)", le32(cmd));
+        return REJECTED;
     }
-    return true;
+    if (result[0] & 0xf) {
+        snprintf(err, size, "task result %u", result[0] & 0xf);
+        return REJECTED;
+    }
+    return DONE;
 }
 
 // ---- Chip state and the one command we send
@@ -220,71 +357,71 @@ typedef struct {
     bool powered;  // the port's 5 V output switch is on
 } Chip;
 
-static double now(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1e9; }
-
-// The simulated chip acts like the real one: a cut sent during a cut turns the port on.
-static bool readChip(Chip *c)
+static bool readChip(Port *p, Chip *c)
 {
-    if (fake) {
-        c->cutting = now() < p->fakeEnd;
-        if (!c->cutting) p->fakeBroken = false;
-        // After a cut the port shows nothing attached for about half a second.
-        bool gap = !c->cutting && now() < p->fakeEnd + 0.5;
-        c->powered = c->plugged = (!c->cutting && !gap) || p->fakeBroken;
-        return true;
-    }
     uint8_t mode[64], st[64];
-    if (!readReg(REG_MODE, mode) || !readReg(REG_STATUS, st)) return false;
+    if (!readReg(p, REG_MODE, mode) || !readReg(p, REG_STATUS, st)) return false;
     c->cutting = !memcmp(mode, "DIS", 3);
     c->plugged = st[0] & 1;
     c->powered = (st[1] & 3) == 2; // STATUS bits 9:8, 5 V switch enabled as output
     return true;
 }
 
-static bool cut(int seconds, char *err, size_t size)
+static void boardName(io_name_t board)
 {
-    const char *why = refusal();
-    if (why) {
-        snprintf(err, size, "refused: %s", why);
-        return false;
-    }
     if (fake) {
-        const char *plan = getenv("UNPLUGD_FAKE_FAIL"); // one letter per command, x = fails
-        size_t i = p->fakeCuts++;
-        if (plan && i < strlen(plan) && plan[i] == 'x') {
-            snprintf(err, size, "simulated failure");
-            return false;
-        }
-        p->fakeBroken = now() < p->fakeEnd;
-        p->fakeEnd = now() + seconds;
-        return true;
+        strlcpy(board, FAKE_BOARD, sizeof(io_name_t));
+        return;
     }
-    uint8_t pw[64];
-    if (!readReg(REG_POWER, pw) || (pw[0] & 3) == 3) {
-        snprintf(err, size, "refused: port is receiving power, or its state is unreadable");
-        return false;
-    }
-    uint8_t delay = (uint8_t)seconds; // never 0: TI defines 0 as "no automatic reconnect"
-    if (command('DISC', &delay, 1, err, size)) return true;
-
-    // DISC is lockable. The key is the first four letters of the board name.
-    io_name_t board = "";
     io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault,
                                                  IOServiceMatching("IOPlatformExpertDevice"));
     if (s) {
         IORegistryEntryGetName(s, board);
         IOObjectRelease(s);
     }
-    uint8_t key[4] = {board[3], board[2], board[1], board[0]};
-    char lockErr[100];
-    if (!command('LOCK', key, 4, lockErr, sizeof lockErr)) {
-        snprintf(err, size, "unlock failed: %s", lockErr);
-        return false;
-    }
-    return command('DISC', &delay, 1, err, size);
 }
 
-static void logLine(const char *fmt, ...)
+// Cuts the power for some seconds. Unless DONE, fills err.
+static Result cut(Port *p, int seconds, char *err, size_t size)
+{
+    const char *why = refusal(p);
+    if (why) {
+        snprintf(err, size, "refused: %s", why);
+        return REFUSED;
+    }
+    uint8_t pw[64];
+    if (!readReg(p, REG_POWER, pw)) {
+        snprintf(err, size, "cannot read whether the port is receiving power");
+        return NOT_SENT;
+    }
+    if ((pw[0] & 3) == 3) {
+        snprintf(err, size, "refused: port is receiving power");
+        return REFUSED;
+    }
+    uint8_t delay = (uint8_t)seconds; // never 0: TI defines 0 as "no automatic reconnect"
+    char discErr[90], lockErr[90];
+    Result r = command(p, 'DISC', &delay, 1, discErr, sizeof discErr);
+    if (r == DONE) return DONE;
+    if (r != REJECTED) { // do not send it twice: that would turn the port on
+        snprintf(err, size, "DISC: %s", discErr);
+        return r;
+    }
+
+    // DISC is lockable. The key is the first four letters of the board name.
+    io_name_t board = "";
+    boardName(board);
+    uint8_t key[4] = {board[3], board[2], board[1], board[0]};
+    if (command(p, 'LOCK', key, 4, lockErr, sizeof lockErr) != DONE) {
+        snprintf(err, size, "DISC: %s; LOCK: %s", discErr, lockErr);
+        return REJECTED;
+    }
+    r = command(p, 'DISC', &delay, 1, discErr, sizeof discErr);
+    if (r != DONE) snprintf(err, size, "DISC after LOCK: %s", discErr);
+    return r;
+}
+
+// The port may be NULL.
+static void logLine(const Port *p, const char *fmt, ...)
 {
     char t[32];
     time_t clock = time(NULL);
@@ -305,67 +442,81 @@ static Port ports[MAX_PORTS + 1]; // by port number; 0 unused
 static int defaultPort = 3;
 
 static volatile sig_atomic_t stop;
-static void onSignal(int s) { (void)s; stop = 1; }
-
-static int cutLength(void) { return fake ? 2 : CUT_SECONDS; }
-
-#define NO_PORT "no USB-C port"
-
-// Makes port N (1 to MAX_PORTS) the current one, opening it on first use.
-// Returns NULL, or what went wrong.
-static const char *selectPort(int n)
+static int wakeUp[2]; // a pipe, so that a signal also ends a poll() that is about to start
+static void onSignal(int s)
 {
-    p = &ports[n];
-    if (p->number) return NULL;
-    if (fake ? n > 3 : !findPort(n)) return NO_PORT;
-    if (fake ? getenv("UNPLUGD_FAKE_NO_OPEN") != NULL : !openController()) {
+    (void)s;
+    stop = 1;
+    (void)!write(wakeUp[1], "", 1);
+}
+
+static int cutLength(void)
+{
+    const char *length = getenv("UNPLUGD_FAKE_LENGTH");
+    return !fake ? CUT_SECONDS : length ? atoi(length) : 2;
+}
+
+#define NO_PORT "no USB-C port" // also how the client recognizes it
+
+typedef enum { SELECTED, MISSING, UNOPENED } Selection;
+
+// Opens port N on first use.
+static Selection selectPort(Port *p, int n)
+{
+    if (p->number) return SELECTED;
+    if (!findPort(p, n)) return MISSING;
+    if (!openController(p, n)) {
         if (p->entry) IOObjectRelease(p->entry);
         if (p->controller) IOObjectRelease(p->controller);
         memset(p, 0, sizeof *p);
-        return "cannot open";
+        return UNOPENED;
     }
     p->number = n;
-    const char *crash = fake ? getenv("UNPLUGD_FAKE_CUT") : NULL; // simulates a crash
-    if (crash) p->fakeEnd = now() + atoi(crash);
     Chip c;
-    p->leftover = readChip(&c) && c.cutting;
-    return NULL;
+    p->leftover = readChip(p, &c) && c.cutting;
+    return SELECTED;
 }
 
-static void setOn(void)
+static void setOn(Port *p)
 {
     p->wantOff = false;
     p->offUntil = 0;
     p->retryAt = p->retryDelay = 0;
 }
 
-static void commandWorked(void)
+static void clearTrouble(Port *p)
 {
     p->retryAt = p->retryDelay = 0;
     p->problem[0] = 0;
 }
 
-// Keeps the reason and says when to try again: after 20 ms, then up to 1 s.
-static void commandFailed(const char *err)
+// Keeps the reason, and logs it unless it is still the same.
+static void trouble(Port *p, const char *what, const char *why)
 {
-    if (strcmp(p->problem, err)) logLine("command failed: %s", err);
-    strlcpy(p->problem, err, sizeof p->problem);
+    if (strcmp(p->problem, why)) logLine(p, "%s%s", what, why);
+    strlcpy(p->problem, why, sizeof p->problem);
+}
+
+// Also says when to try again: after 20 ms, then up to 1 s.
+static void commandFailed(Port *p, const char *err)
+{
+    trouble(p, "command failed: ", err);
     p->retryDelay = !p->retryDelay ? 0.02 : p->retryDelay < 0.5 ? p->retryDelay * 2 : 1;
     p->retryAt = now() + p->retryDelay;
 }
 
 // One step towards the wanted state. A new cut is only sent when no cut is
 // running: sending one during a cut turns the port on (seen on MacBookPro18,3).
-static void step(void)
+static void step(Port *p)
 {
     Chip c;
     char err[200];
     if (p->wantOff && p->offUntil && now() >= p->offUntil) {
-        logLine("time is up, turning on");
-        setOn();
+        logLine(p, "time is up, turning on");
+        setOn(p);
     }
-    if (!readChip(&c)) {
-        strlcpy(p->problem, "cannot read the port controller", sizeof p->problem);
+    if (!readChip(p, &c)) {
+        trouble(p, "", "cannot read the port controller");
         return;
     }
     if (c.powered) p->sawPower = true;
@@ -373,28 +524,36 @@ static void step(void)
     if (p->wantOff && !c.cutting && now() >= p->retryAt) {
         bool renewing = p->cutEnds > 0;
         double late = now() - p->cutEnds;
-        if (cut(cutLength(), err, sizeof err)) {
-            if (renewing) logLine("cut renewed %.2fs after the last one, power seen: %s", late,
+        Result r = cut(p, cutLength(), err, sizeof err);
+        if (r == REFUSED) {
+            strlcpy(p->problem, err, sizeof p->problem);
+            logLine(p, "%s, leaving it on", err);
+            setOn(p); // do not surprise the owner by cutting it later
+            return;
+        }
+        if (r == DONE) {
+            if (renewing) logLine(p, "cut renewed %.2fs after the last one, power seen: %s", late,
                                   p->sawPower ? "yes" : "no");
+            clearTrouble(p);
+        } else {
+            commandFailed(p, err);
+        }
+        if (r == DONE || r == UNCONFIRMED) { // if it did not work, the next step sees that
             p->cutEnds = now() + cutLength();
             p->sawPower = false;
-            commandWorked();
-        } else if (!strncmp(err, "refused", 7)) {
-            strlcpy(p->problem, err, sizeof p->problem);
-            logLine("%s, leaving it on", err);
-            setOn(); // do not surprise the owner by cutting it later
-        } else {
-            commandFailed(err);
         }
     } else if (!p->wantOff) {
         // Replacing a running cut with a 1 s one brings the port back early.
         if (c.cutting && !c.plugged && p->cutEnds - now() > 1) {
             if (now() < p->retryAt) return;
-            if (!cut(1, err, sizeof err)) {
-                commandFailed(err);
+            Result r = cut(p, 1, err, sizeof err);
+            if (r != DONE) {
+                commandFailed(p, err);
+                // If it did work, the cut is over by then. If not, it is sent again.
+                if (r == UNCONFIRMED) p->retryAt = now() + 1.5;
                 return;
             }
-            commandWorked();
+            clearTrouble(p);
         }
         p->cutEnds = 0;
     }
@@ -402,23 +561,18 @@ static void step(void)
 
 static void stepAll(void)
 {
-    Port *current = p;
     for (int n = 1; n <= MAX_PORTS; n++)
-        if (ports[n].number) {
-            p = &ports[n];
-            step();
-        }
-    p = current;
+        if (ports[n].number) step(&ports[n]);
 }
 
 // True once the wanted state has lasted. Coming back on, the port first reads as
 // empty for about half a second, so "nothing attached" needs longer to count.
-static bool settled(double *since)
+static bool settled(Port *p, double *since)
 {
     Chip c;
     double need = 0;
     bool good = false;
-    if (readChip(&c)) {
+    if (readChip(p, &c)) {
         if (p->wantOff) good = c.cutting && !c.powered;
         else {
             good = !c.cutting && (c.powered || !c.plugged);
@@ -430,102 +584,176 @@ static bool settled(double *since)
     return good && now() - *since >= need;
 }
 
-// ---- Requests, one line each: status | on | off [SECONDS] | toggle, plus --port N
-// Replies are one line of JSON.
+// ---- Requests, the same on the command line and on the socket
 
-static void reply(int fd, bool ok, const char *error)
+typedef enum { STATUS, ON, OFF, TOGGLE, PORTS, SERVE, NO_VERB } Verb; // the last is not one
+static const char *const verbs[] = {"status", "on", "off", "toggle", "ports", "serve"};
+
+typedef struct {
+    Verb verb;
+    long seconds; // for OFF, 0 = until told otherwise
+    long port;    // 0 = the default
+} Request;
+
+static bool number(const char *text, long max, long *out)
+{
+    char *end;
+    if (*text < '0' || *text > '9') return false;
+    *out = strtol(text, &end, 10);
+    return !*end && *out >= 1 && *out <= max;
+}
+
+// An empty word is never skipped: it is most likely an unset variable in a script, and
+// dropping it would turn "off for N seconds" into "off for good".
+static bool parse(char *const *words, int count, Request *r)
+{
+    *r = (Request){.verb = NO_VERB};
+    for (int i = 0; i < count; i++) {
+        const char *w = words[i];
+        if (!strcmp(w, "--port")) {
+            if (++i == count || !number(words[i], MAX_PORTS, &r->port)) return false;
+        } else if (!strncmp(w, "--port=", 7)) {
+            if (!number(w + 7, MAX_PORTS, &r->port)) return false;
+        } else if (r->verb == NO_VERB) {
+            for (r->verb = 0; r->verb < NO_VERB && strcmp(w, verbs[r->verb]);) r->verb++;
+            if (r->verb == NO_VERB) return false;
+        } else if (r->verb != OFF || r->seconds || !number(w, MAX_OFF_SECONDS, &r->seconds)) {
+            return false;
+        }
+    }
+    return r->verb != NO_VERB && !(r->verb == PORTS && r->port);
+}
+
+// ---- Answering requests, with one line of JSON each
+
+// Fills out with the text as a JSON string, or with null.
+static const char *quote(const char *text, char *out, size_t size)
+{
+    if (!text) return "null";
+    size_t n = 0;
+    out[n++] = '"';
+    for (; *text && n + 4 <= size; text++) {
+        if (*text == '"' || *text == '\\') out[n++] = '\\';
+        out[n++] = (unsigned char)*text < ' ' ? '?' : *text;
+    }
+    out[n++] = '"';
+    out[n] = 0;
+    return out;
+}
+
+// For a request that did not reach a port.
+static void replyError(int fd, const char *fmt, ...)
+{
+    char text[200], q[404];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(text, sizeof text, fmt, a);
+    va_end(a);
+    dprintf(fd, "{\"ok\":false,\"error\":%s}\n", quote(text, q, sizeof q));
+}
+
+static void reply(int fd, Port *p, bool ok, const char *error)
 {
     Chip c = {0};
-    bool readable = readChip(&c);
-    const char *blocked = refusal();
-    char left[24] = "null";
+    bool readable = readChip(p, &c);
+    char left[24] = "null", blocked[404], problem[404];
     if (p->wantOff && p->offUntil) { // rounded up
         double s = p->offUntil - now();
         snprintf(left, sizeof left, "%ld", s > 0 ? (long)(s + 0.999) : 0);
     }
     dprintf(fd, "{\"ok\":%s,\"port\":%d,\"state\":\"%s\",\"wanted\":\"%s\",\"plugged\":%s,"
-                "\"seconds_left\":%s,\"blocked\":%s%s%s,\"error\":%s%s%s}\n",
+                "\"seconds_left\":%s,\"blocked\":%s,\"error\":%s}\n",
             ok ? "true" : "false", p->number,
             !readable ? "unknown" : c.cutting && !c.powered ? "off" : "on",
             p->wantOff ? "off" : "on",
             !readable || (c.cutting && !c.plugged) ? "null" : c.plugged ? "true" : "false", left,
-            blocked ? "\"" : "", blocked ? blocked : "null", blocked ? "\"" : "",
-            error ? "\"" : "", error ? error : "null", error ? "\"" : "");
+            quote(refusal(p), blocked, sizeof blocked), quote(error, problem, sizeof problem));
 }
 
-static bool number(const char *text, long max, long *out)
+static void apply(Port *p, const Request *r)
 {
-    char *end;
-    if (!text || *text < '0' || *text > '9') return false;
-    *out = strtol(text, &end, 10);
-    return !*end && *out >= 1 && *out <= max;
-}
-
-static void handle(int fd, char *req)
-{
-    const char *verb = NULL;
-    long sec = 0, n = defaultPort;
-    bool valid = true;
-    for (char *w; (w = strsep(&req, " "));) {
-        if (!*w) continue;
-        if (!strcmp(w, "--port")) valid &= number(strsep(&req, " "), MAX_PORTS, &n);
-        else if (!verb) verb = w;
-        else if (!strcmp(verb, "off") && !sec) valid &= number(w, MAX_OFF_SECONDS, &sec);
-        else valid = false;
-    }
-    bool status = verb && !strcmp(verb, "status"), toggle = verb && !strcmp(verb, "toggle");
-    bool off = verb && !strcmp(verb, "off");
-    if (!valid || !(status || toggle || off || (verb && !strcmp(verb, "on")))) {
-        dprintf(fd, "{\"ok\":false,\"error\":\"use: status | on | off [1-%d] | toggle, "
-                    "with --port 1-%d\"}\n", MAX_OFF_SECONDS, MAX_PORTS);
-        return;
-    }
-    const char *trouble = selectPort((int)n);
-    if (trouble) {
-        dprintf(fd, "{\"ok\":false,\"error\":\"%s %ld%s\"}\n",
-                strcmp(trouble, NO_PORT) ? "port" : NO_PORT, n,
-                strcmp(trouble, NO_PORT) ? ": cannot open the port controller, see "
-                                           "/var/log/unplugd.log" : " on this Mac");
-        return;
-    }
-    if (status) {
-        reply(fd, true, NULL);
-        return;
-    }
-    if (toggle) off = !p->wantOff && !p->leftover;
-    logLine("request: %s%s", toggle ? "toggle to " : "", off ? "off" : "on");
-    commandWorked(); // forget earlier trouble
+    bool off = r->verb == TOGGLE ? !p->wantOff && !p->leftover : r->verb == OFF;
+    logLine(p, "request: %s%s", r->verb == TOGGLE ? "toggle to " : "", off ? "off" : "on");
+    clearTrouble(p);
     if (off) {
         p->wantOff = true;
-        p->offUntil = sec ? now() + sec : 0;
+        p->offUntil = r->seconds ? now() + r->seconds : 0;
     } else {
-        setOn();
+        setOn(p);
         // Its end is unknown: count it as a full one, so that step() ends it early.
         if (p->leftover) p->cutEnds = now() + cutLength();
         p->leftover = false;
     }
+}
 
-    // Answer once the port has really changed, or after 5 s. Other ports go on.
+// Returns true once the port has really changed, or false after 5 s. Other ports go on.
+static bool waitForChange(Port *p)
+{
+    bool off = p->wantOff;
     double limit = now() + 5, since = 0;
-    bool done = false;
-    while (!done && !stop && now() < limit) {
+    while (!stop && now() < limit) {
         stepAll();
-        if (off && !p->wantOff) break; // refused
-        done = settled(&since);
-        if (!done) usleep(20000);
+        if (off && !p->wantOff) return false; // refused
+        if (settled(p, &since)) return true;
+        usleep(20000);
     }
-    bool ok = done && off == p->wantOff;
-    if (!ok && off) setOn(); // it was reported as failed, so do not cut it later after all
-    reply(fd, ok, ok ? NULL : p->problem[0] ? p->problem : "port did not change within 5 seconds");
+    return false;
+}
+
+static void handle(int fd, char *line)
+{
+    char *words[32]; // enough for any line that readRequest() lets through
+    int count = 0;
+    for (char *w; count < 32 && (w = strsep(&line, " "));)
+        if (*w) words[count++] = w;
+    Request r;
+    if (line || !parse(words, count, &r) || r.verb == PORTS || r.verb == SERVE) {
+        replyError(fd, "use: status | on | off [1-%d] | toggle, with --port 1-%d",
+                   MAX_OFF_SECONDS, MAX_PORTS);
+        return;
+    }
+    int n = r.port ? (int)r.port : defaultPort;
+    Port *p = &ports[n];
+    switch (selectPort(p, n)) {
+    case MISSING:
+        replyError(fd, NO_PORT " %d on this Mac", n);
+        return;
+    case UNOPENED:
+        replyError(fd, "port %d: cannot open the port controller, see /var/log/unplugd.log", n);
+        return;
+    case SELECTED:
+        break;
+    }
+    if (r.verb == STATUS) {
+        reply(fd, p, true, NULL);
+        return;
+    }
+    apply(p, &r);
+    bool ok = waitForChange(p);
+    if (!ok && p->wantOff) setOn(p); // it was reported as failed, so do not cut it later after all
+    reply(fd, p, ok, ok ? NULL : p->problem[0] ? p->problem
+                                               : "port did not change within 5 seconds");
 }
 
 // ---- Service
 
-static bool renewalNear(void)
+// How long the service may sleep, in ms, or -1 if there is nothing to do before a request.
+static int idleTime(void)
 {
-    for (int n = 1; n <= MAX_PORTS; n++)
-        if (ports[n].wantOff && ports[n].cutEnds - now() < 2) return true;
-    return false;
+    double wait = INFINITY;
+    for (int n = 1; n <= MAX_PORTS; n++) {
+        const Port *p = &ports[n];
+        if (p->wantOff) {
+            // At least every second: the timeout may stand still while the Mac sleeps.
+            wait = fmin(wait, 1);
+            if (p->offUntil) wait = fmin(wait, p->offUntil - now());
+            // Look closely when a cut is about to end, so the next one starts at once.
+            if (p->cutEnds - now() < 2) wait = 0;
+        } else if (p->cutEnds > 0) { // not turned back on yet
+            wait = fmin(wait, p->retryAt > now() ? p->retryAt - now() : 1);
+        }
+    }
+    return isinf(wait) ? -1 : (int)(fmax(wait, 0.01) * 1000);
 }
 
 // Reads one line, which may arrive in pieces. Ports are looked after meanwhile.
@@ -579,18 +807,20 @@ static int serve(void)
         perror(path);
         return 1;
     }
+    if (pipe(wakeUp)) {
+        perror("pipe");
+        return 1;
+    }
     signal(SIGINT, onSignal);
     signal(SIGTERM, onSignal);
     signal(SIGPIPE, SIG_IGN);
 
-    p = NULL;
-    logLine("ready, default port %d", defaultPort);
+    logLine(NULL, "ready, default port %d", defaultPort);
     while (!stop) {
-        // Look closely when a cut is about to end, so the next one starts at once.
-        struct pollfd pfd = {fd, POLLIN, 0};
-        int ready = poll(&pfd, 1, renewalNear() ? 10 : 1000);
+        struct pollfd pfd[2] = {{fd, POLLIN, 0}, {wakeUp[0], POLLIN, 0}};
+        int ready = poll(pfd, 2, idleTime());
         stepAll(); // on every pass, so that steady requests cannot hold up a renewal
-        if (ready <= 0) continue;
+        if (ready <= 0 || !pfd[0].revents) continue;
         int c = accept(fd, NULL, NULL);
         if (c < 0) continue;
         uid_t uid;
@@ -598,20 +828,16 @@ static int serve(void)
         char req[64];
         if (!getpeereid(c, &uid, &gid) && (uid == owner || uid == 0)) {
             const char *wrong = readRequest(c, req, sizeof req);
-            if (wrong) dprintf(c, "{\"ok\":false,\"error\":\"%s\"}\n", wrong);
+            if (wrong) replyError(c, "%s", wrong);
             else handle(c, req);
         }
         close(c);
     }
     unlink(path);
     for (int n = 1; n <= MAX_PORTS; n++)
-        if (ports[n].wantOff) {
-            p = &ports[n];
-            setOn();
-        }
+        if (ports[n].wantOff) setOn(&ports[n]);
     stepAll();
-    p = NULL;
-    logLine("stopped, ports left on");
+    logLine(NULL, "stopped, ports left on");
     return 0;
 }
 
@@ -622,14 +848,18 @@ static bool json;
 // Reports a failure, as JSON on stdout or as text on stderr. Returns the exit code.
 static int fail(int code, const char *why)
 {
-    if (json) printf("{\"ok\":false,\"error\":\"%s\"}\n", why);
+    char q[404];
+    if (json) printf("{\"ok\":false,\"error\":%s}\n", quote(why, q, sizeof q));
     else fprintf(stderr, "unplugd: %s\n", why);
     return code;
 }
 
 // Sends one request. Returns 0, or the exit code after reporting the failure.
-static int ask(const char *req, char *out, size_t size)
+static int ask(const Request *q, char *out, size_t size)
 {
+    char seconds[24] = "", port[32] = "";
+    if (q->seconds) snprintf(seconds, sizeof seconds, " %ld", q->seconds);
+    if (q->port) snprintf(port, sizeof port, " --port %ld", q->port);
     struct sockaddr_un a = {.sun_family = AF_UNIX};
     strlcpy(a.sun_path, fake ? fakeSocket : SOCKET_REAL, sizeof a.sun_path);
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -642,7 +872,7 @@ static int ask(const char *req, char *out, size_t size)
     }
     struct timeval tv = {30, 0}; // several slow requests may be waiting before this one
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    dprintf(fd, "%s\n", req);
+    dprintf(fd, "%s%s%s\n", verbs[q->verb], seconds, port);
     size_t n = 0;
     ssize_t r;
     while (n < size - 1 && (r = read(fd, out + n, size - 1 - n)) > 0) n += r;
@@ -652,25 +882,25 @@ static int ask(const char *req, char *out, size_t size)
 }
 
 // Copies the text value of a key from a reply, or "" if it is not text.
-static void field(const char *json, const char *key, char *out, size_t size)
+static void field(const char *reply, const char *key, char *out, size_t size)
 {
     char k[40];
     snprintf(k, sizeof k, "\"%s\":\"", key);
-    const char *v = strstr(json, k);
-    *out = 0;
-    if (v) {
-        strlcpy(out, v + strlen(k), size);
-        out[strcspn(out, "\"")] = 0;
+    const char *v = strstr(reply, k);
+    size_t n = 0;
+    for (v = v ? v + strlen(k) : ""; *v && *v != '"' && n < size - 1; v++) {
+        if (*v == '\\' && v[1]) v++;
+        out[n++] = *v;
     }
+    out[n] = 0;
 }
 
 static int listPorts(void)
 {
-    char req[40], out[700], state[20], text[300];
+    char out[1200], state[20], text[300];
     int found = 0, failed = 0;
     for (int n = 1; n <= MAX_PORTS; n++) {
-        snprintf(req, sizeof req, "status --port %d", n);
-        int code = ask(req, out, sizeof out);
+        int code = ask(&(Request){.verb = STATUS, .port = n}, out, sizeof out);
         if (code) return code;
         bool ok = strstr(out, "\"ok\":true");
         field(out, ok ? "blocked" : "error", text, sizeof text);
@@ -708,12 +938,11 @@ static int misuse(void)
 
 int main(int argc, char **argv)
 {
-    char req[64] = "", out[700], text[300];
-    const char *verb = NULL;
-    bool valid = true;
+    char out[1200], text[300];
+    int count = 0; // words of the request, moved to the front of argv
     signal(SIGPIPE, SIG_IGN);
     for (int i = 1; i < argc; i++) {
-        const char *w = argv[i];
+        char *w = argv[i];
         if (!strcmp(w, "--help") || !strcmp(w, "-h") || !strcmp(w, "help"))
             return fputs(usage, stdout), 0;
         if (!strcmp(w, "--version")) return puts("unplugd " VERSION), 0;
@@ -722,41 +951,22 @@ int main(int argc, char **argv)
             fakeSocket = getenv("UNPLUGD_FAKE_SOCKET");
             if (!fakeSocket) fakeSocket = "/tmp/unplugd-fake.sock";
         } else if (!strcmp(w, "--json")) json = true;
-        else {
-            // An empty word is most likely an unset variable in a script. Dropping it
-            // would turn "off for N seconds" into "off for good".
-            if (!*w || w[strcspn(w, " \t\r\n")]) valid = false;
-            if (*req) strlcat(req, " ", sizeof req);
-            if (!strncmp(w, "--port=", 7)) {
-                strlcat(req, "--port ", sizeof req);
-                if (!w[7]) valid = false;
-                w += 7;
-                if (!verb) verb = "--port";
-            } else if (!verb) verb = w;
-            if (strlcat(req, w, sizeof req) >= sizeof req - 1) valid = false;
-        }
+        else argv[count++] = w;
     }
-    if (!verb || !valid) return misuse();
-    if (!strcmp(req, "ports")) return listPorts();
-    if (!strcmp(verb, "serve")) {
-        long n = 3;
-        char extra;
-        if (strcmp(req, "serve") &&
-            (sscanf(req, "serve --port %ld%c", &n, &extra) != 1 || n < 1 || n > MAX_PORTS))
-            return misuse();
-        defaultPort = (int)n;
+    Request r;
+    if (!parse(argv, count, &r)) return misuse();
+    if (r.verb == PORTS) return listPorts();
+    if (r.verb == SERVE) {
+        if (r.port) defaultPort = (int)r.port;
         if (!fake && geteuid()) return fail(1, "serve needs sudo");
         return serve();
     }
-    if (strcmp(verb, "on") && strcmp(verb, "off") && strcmp(verb, "toggle") &&
-        strcmp(verb, "status") && strcmp(verb, "--port"))
-        return misuse();
-    int code = ask(req, out, sizeof out);
+    int code = ask(&r, out, sizeof out);
     if (code) return code;
     bool ok = strstr(out, "\"ok\":true");
     field(out, ok ? "state" : "error", text, sizeof text);
     if (json) fputs(out, stdout);
     else if (ok) puts(text);
     else fprintf(stderr, "unplugd: %s\n", text);
-    return ok ? 0 : !strncmp(text, "use:", 4) ? 2 : 1;
+    return ok ? 0 : 1;
 }
