@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.unplugd</string>
+  <key>ProgramArguments</key><array>
+    <string>/Library/PrivilegedHelperTools/unplugd</string>
+    <string>serve</string><string>--port</string><string>@PORT@</string>
+  </array>
+  <key>EnvironmentVariables</key><dict><key>UNPLUGD_UID</key><string>@UID@</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/var/log/unplugd.log</string>
+  <key>StandardErrorPath</key><string>/var/log/unplugd.log</string>
+</dict></plist>

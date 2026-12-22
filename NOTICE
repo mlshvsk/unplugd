@@ -1,0 +1,11 @@
+unplugd
+Copyright 2026 the unplugd authors
+
+The interface to Apple's AppleHPMLib plug-in in src/unplugd.c (identifiers, function
+table layout and unlock key) is based on AppleHPMLib.h and main.cpp from:
+
+  macvdmtool, https://github.com/AsahiLinux/macvdmtool
+  ThunderboltPatcher, https://github.com/osy/ThunderboltPatcher
+  Copyright 2019 osy86, licensed under the Apache License, Version 2.0
+
+It was changed: renamed, shortened and rewritten in C.

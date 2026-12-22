@@ -1,0 +1,9 @@
+14:44:01 {"ok":true,"port":"Port-USB-C@3","wanted":"off","power":"off","seconds_left":270,"error":null}
+14:48:11 sample 0: off
+14:48:41 {"ok":true,"port":"Port-USB-C@3","wanted":"on","power":"on","seconds_left":null,"error":null}
+-- service log
+2026-12-22 14:43:26 request: toggle
+2026-12-22 14:43:28 request: toggle
+2026-12-22 14:44:01 request: off 270
+2026-12-22 14:48:15 cut renewed -1.06s after the last one, power seen: no
+2026-12-22 14:48:31 time is up, turning on

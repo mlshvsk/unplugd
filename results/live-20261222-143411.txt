@@ -1,0 +1,124 @@
+== before
+   0.04s  ok mode=APP  plug=1 vbus=0V role=source status=0x108282ef power=0x000d switchable=yes | macOS connected=Yes
+   0.59s  ok mode=APP  plug=1 vbus=0V role=source status=0x108282ef power=0x000d switchable=yes | macOS connected=Yes
+== 1. off for 3 s, returns alone
+   1.21s  SEND off 3 => ok mode=DISC plug=0 vbus=0V role=source status=0x58000002 power=0x0000
+   1.26s  ok mode=DISC plug=0 vbus=0V role=source status=0x58000002 power=0x0000 switchable=yes | macOS connected=No
+   1.82s  ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000 switchable=yes | macOS connected=No
+   2.39s  ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000 switchable=yes | macOS connected=No
+   2.96s  ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000 switchable=yes | macOS connected=No
+   3.54s  ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000 switchable=yes | macOS connected=No
+   4.11s  ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000 switchable=yes | macOS connected=No
+   4.64s  BACK ON: ok mode=APP  plug=1 vbus=0V role=source status=0x108240ef power=0x0001 switchable=yes
+== 2. renew an 8 s cut after 4 s
+   7.74s  SEND off 8 => ok mode=DISC plug=0 vbus=0V role=source status=0x58000002 power=0x0000
+   7.79s  ok mode=DISC plug=0 vbus=0V role=source status=0x58000002 power=0x0000 switchable=yes | macOS connected=No
+   8.35s  ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000 switchable=yes | macOS connected=No
+   8.92s  ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000 switchable=yes | macOS connected=No
+   9.46s  ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000 switchable=yes | macOS connected=No
+  10.04s  ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000 switchable=yes | macOS connected=No
+  10.60s  ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000 switchable=yes | macOS connected=No
+  11.16s  SEND off 8 => ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000
+  11.21s  ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000 switchable=yes | macOS connected=No
+  11.77s  ok mode=DISC plug=1 vbus=0V role=source status=0x188240ef power=0x0001 switchable=yes | macOS connected=Yes
+  12.34s  ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes | macOS connected=Yes
+  12.91s  ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes | macOS connected=Yes
+  13.47s  ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes | macOS connected=Yes
+  14.05s  ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes | macOS connected=Yes
+  14.61s  ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes | macOS connected=Yes
+  15.17s  ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes | macOS connected=Yes
+  15.74s  ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes | macOS connected=Yes
+  16.31s  ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes | macOS connected=Yes
+  19.51s  BACK ON: ok mode=APP  plug=1 vbus=0V role=source status=0x508240ef power=0x0001 switchable=yes
+== 3. off 30 s, on early
+  22.63s  SEND off 30 => ok mode=DISC plug=0 vbus=0V role=source status=0x58000002 power=0x0000
+  22.68s  ok mode=DISC plug=0 vbus=0V role=source status=0x58000002 power=0x0000 switchable=yes | macOS connected=No
+  23.24s  ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000 switchable=yes | macOS connected=No
+  23.79s  ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000 switchable=yes | macOS connected=No
+  24.35s  ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000 switchable=yes | macOS connected=No
+  24.91s  ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000 switchable=yes | macOS connected=No
+  25.48s  ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000 switchable=yes | macOS connected=No
+  26.02s  SEND on => ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000
+  26.07s  ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000 switchable=yes | macOS connected=No
+  26.62s  ok mode=DISC plug=1 vbus=0V role=source status=0x188240ef power=0x0001 switchable=yes | macOS connected=Yes
+  27.18s  ok mode=APP  plug=0 vbus=0V role=source status=0x50000000 power=0x0000 switchable=yes | macOS connected=No
+  27.75s  ok mode=APP  plug=1 vbus=0V role=source status=0x108280ef power=0x000d switchable=yes | macOS connected=Yes
+  28.29s  BACK ON: ok mode=APP  plug=1 vbus=0V role=source status=0x108282ef power=0x000d switchable=yes
+== 4. hold off 3 min by renewing
+  31.40s  SEND off 30 => ok mode=DISC plug=0 vbus=0V role=source status=0x58000002 power=0x0000
+  45.68s  SEND off 30 => ok mode=DISC plug=0 vbus=0V role=source status=0x18000002 power=0x0000
+  47.74s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  49.79s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  51.83s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  53.88s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  55.93s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  57.97s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  60.07s  SEND off 30 => ok mode=DISC plug=0 vbus=0V role=source status=0x58000002 power=0x0000
+  62.14s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  64.19s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  66.23s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  68.28s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  70.33s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  72.38s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  74.46s  SEND off 30 => ok mode=DISC plug=0 vbus=0V role=source status=0x58000002 power=0x0000
+  76.52s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  78.57s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  80.62s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  82.67s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  84.71s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  86.76s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  88.85s  SEND off 30 => ok mode=DISC plug=0 vbus=0V role=source status=0x58000002 power=0x0000
+  90.91s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  92.95s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  95.00s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  97.05s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+  99.09s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 101.14s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 103.24s  SEND off 30 => ok mode=DISC plug=0 vbus=0V role=source status=0x58000002 power=0x0000
+ 105.30s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 107.35s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 109.40s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 111.45s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 113.50s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 115.54s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 117.64s  SEND off 30 => ok mode=DISC plug=0 vbus=0V role=source status=0x58000002 power=0x0000
+ 119.70s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 121.75s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 123.80s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 125.84s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 127.89s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 129.94s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 132.04s  SEND off 30 => ok mode=DISC plug=0 vbus=0V role=source status=0x58000002 power=0x0000
+ 134.10s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 136.15s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 138.19s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 140.24s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 142.29s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 144.33s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 146.42s  SEND off 30 => ok mode=DISC plug=0 vbus=0V role=source status=0x58000002 power=0x0000
+ 148.48s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 150.53s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 152.57s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 154.62s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 156.67s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 158.72s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 160.82s  SEND off 30 => ok mode=DISC plug=0 vbus=0V role=source status=0x58000002 power=0x0000
+ 162.89s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 164.93s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 166.98s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 169.03s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 171.08s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 173.12s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 175.23s  SEND off 30 => ok mode=DISC plug=0 vbus=0V role=source status=0x58000002 power=0x0000
+ 177.29s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 179.33s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 181.37s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 183.41s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 185.45s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 187.50s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 189.58s  SEND off 30 => ok mode=DISC plug=0 vbus=0V role=source status=0x58000002 power=0x0000
+ 191.64s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 193.69s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 195.74s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 197.77s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
+ 199.80s  BLIP: ok mode=DISC plug=1 vbus=0V role=source status=0x188282ef power=0x000d switchable=yes
